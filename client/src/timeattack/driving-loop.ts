@@ -1,5 +1,6 @@
 import { licenseItemsOf } from "../license/license-item-race";
 import { failLicenseCourseOut, type LicenseCourseOutStage } from "../license/license-mission";
+import { trueReplayOf } from "../kartai/true-replay";
 
 interface RouteProgress { lap: number }
 
@@ -111,8 +112,15 @@ export function updateTimeAttackDriving(
   host.handleTimeAttackActions(actions, rawNowMs);
   if (!host.shell.started) return;
 
-  host.drainDrivingInput(effectiveNowMs, rawNowMs);
-  if (!dependencies.isDrivingPhase(host.session.lifecycle.phase)) {
+  // kartai 真實回放: the recorded keys drive the kart; the player's input is dropped.
+  const replay = trueReplayOf(host.session);
+  if (replay) {
+    if (!replay.stepper && (host.session.lifecycle as { startAtMs?: number }).startAtMs) replay.begin(host, effectiveNowMs);
+    (host as unknown as { input?: { drain?(): unknown } }).input?.drain?.();
+  } else {
+    host.drainDrivingInput(effectiveNowMs, rawNowMs);
+  }
+  if (!dependencies.isDrivingPhase(host.session.lifecycle.phase) || (replay && !replay.stepper)) {
     host.getPhysics().synchronizeClock(effectiveNowMs);
     host.getTrack().updateObstacles(effectiveNowMs, host.getPhysics().body.position);
     host.getTrack().registerObstaclePair(host.getPhysics().body.position);
@@ -134,7 +142,9 @@ export function updateTimeAttackDriving(
   const licenseItems = licenseItemsOf(host.session);
   licenseItems?.update(host as never, rawNowMs);
   if (licenseItems?.consumeSlotChangerSound()) host.audio.interfaceAudio?.playSlotChanger();
-  const { schedule, route } = host.session.coordinator.run(effectiveNowMs, drivingSnapshot);
+  const replayFrame = replay?.stepper && effectiveNowMs > replay.physicsNowMs ? replay.run(effectiveNowMs) : undefined;
+  if (replay && !replayFrame) return;   // the begin frame: the kart was just placed (episode clock 0)
+  const { schedule, route } = replayFrame ?? host.session.coordinator.run(effectiveNowMs, drivingSnapshot);
   host.updateTimeAttackRoute(rawNowMs, previousRoute.lap, route.lap);
   if (host.session.lifecycle.phase >= dependencies.countdownPhase &&
       host.session.lifecycle.phase <= dependencies.finishAcceptedPhase) {
@@ -148,7 +158,7 @@ export function updateTimeAttackDriving(
     stage.ui?.gameplayUi?.startSlotReorder();
     host.audio.interfaceAudio?.playSlotChanger();
   }
-  if (host.getPhysics().updateModeInventory()) {
+  if (replayFrame ? replayFrame.gaugeFilled : host.getPhysics().updateModeInventory()) {
     if (host.session.tachometer) dependencies.refreshTachometer(host.session.tachometer);
     stage.ui?.gameplayUi?.startBoostGaugeFull();
   }

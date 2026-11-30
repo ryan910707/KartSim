@@ -1,3 +1,4 @@
+import { trueReplayOf } from "../kartai/true-replay";
 import { schedulePresentationFrame, type PresentationLoopPresenter } from "./presentation-scheduler";
 
 export interface PresentationFrame {
@@ -156,8 +157,17 @@ export function renderPresentationFrame(
     if (advances) {
       host.workProfiler?.mark("prep", dependencies.nowMs());
       presenter.stages.enter();
-      const frame = { nowMs, rawMs: nowMs };
-      presenter.stages.update(frame);
+      // kartai 真實回放: fixed physics frames on a virtual clock (kartai/true-replay.ts).
+      const trueReplay = trueReplayOf(host.session);
+      if (trueReplay) {
+        for (const virtualMs of trueReplay.virtualFrames(nowMs)) {
+          presenter.frameTimeSeconds = trueReplay.frameMs / 1000;
+          presenter.stages.update({ nowMs: virtualMs, rawMs: virtualMs });
+        }
+      } else {
+        const frame = { nowMs, rawMs: nowMs };
+        presenter.stages.update(frame);
+      }
     }
     if (presents) {
       presenter.stages.render();

@@ -1,3 +1,4 @@
+import { trueReplayOf } from "../kartai/true-replay";
 import { updateStoryChase, type ChaseStage } from "../story/story-chase";
 import { updateLicenseMission, type LicenseMissionStage } from "../license/license-mission";
 import { updateLicenseTimer, type LicenseTimerStage } from "../license/license-race";
@@ -127,12 +128,15 @@ export function updateTimeAttackStage(
   // A water mine's bubble lifts the drawn kart (the item race's firedkart motion); physics stays put.
   const hazardTraps = hazardTrapsOf(host.session);
   const liftedState = hazardTraps ? trapDrawnState(hazardTraps, host.getPhysics(), effectiveNowMs) : undefined;
+  // kartai 真實回放: the physics' transform slot comes from the replay's stepper (as in training).
+  const trueReplay = trueReplayOf(host.session);
   let animationState = host.kartView.update(
     liftedState ?? host.getPhysics().state,
     Math.trunc(host.presentationClockMs) >>> 0,
-    host.getPhysics().consumeKartAnimationInput(),
+    trueReplay?.stepper ? trueReplay.animationInput() : host.getPhysics().consumeKartAnimationInput(),
   );
-  if (animationState !== undefined) host.getPhysics().setAnimationSlot(animationState);
+  if (trueReplay?.stepper) host.getPhysics().setAnimationSlot(trueReplay.stepper.animationSlot);
+  else if (animationState !== undefined) host.getPhysics().setAnimationSlot(animationState);
   mark?.("kt-player-anim");
 
   let ghostPoses: any[] = [];

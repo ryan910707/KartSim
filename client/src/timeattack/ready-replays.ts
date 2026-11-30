@@ -20,6 +20,8 @@ import type { ReadyTrack, TrackChoice } from "./ready-flow";
 import { openReadyHome, type ReadyHomeController } from "./ready-home";
 import { recordSpeedChannel } from "./ranked-race";
 import { startReplaySession } from "./replay-session";
+import { startTrueReplay } from "../kartai/true-replay";
+import { readKartaiKeyLog } from "../kartai/key-overlay";
 import { fetchFeaturedReplayFile, fetchFeaturedReplays, fetchTimeAttackRanking, fetchTimeAttackReplay,
   formatRecordTime, timeAttackErrorMessage } from "./timeattack-api";
 
@@ -337,6 +339,21 @@ export async function openLocalReplay(controller: ReadyReplayController, entry: 
     const parts = entry.key.split("\0");
     const speed = summary?.speed ?? Number(parts[1] ?? 7);
     const booster = summary?.booster ?? Number(parts[2] ?? 0);
+    // kartai: an AI replay carries its keys; it can be re-run as the game itself (真實回放).
+    const keyLog = readKartaiKeyLog(bytes, track.id);
+    if (keyLog) {
+      const trueReplay = await openMessengerMessage(lib as never, controller.host.root, TITLE,
+        tr("這是 kartai 的 AI 回放。|真實回放：用 AI 的按鍵重跑一次，畫面和實際遊玩一樣（儀表板、氮氣格、甩尾特效）。|影子回放：原本的 OB 觀看。"),
+        { yes: tr("真實回放"), no: tr("影子回放") }).catch(() => false);
+      if (controller.disposed) return;
+      if (trueReplay) {
+        await startTrueReplay(controller, {
+          trackId: track.id, trackPath: track.path, log: keyLog,
+          onReturn: () => returnToReplays(controller, "my"),
+        });
+        return;
+      }
+    }
     await startReplaySession(controller, {
       trackId: track.id, trackPath: track.path, trackTitle: entry.trackTitle, ksv: bytes,
       riderName: typeof playerName === "string" && playerName ? playerName : entry.riderName,

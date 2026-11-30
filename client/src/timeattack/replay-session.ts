@@ -13,6 +13,7 @@ import type { ReadyHomeController } from "./ready-home";
 import { storyGhostSources } from "./ready-story";
 import { createObserveState } from "./replay-observe";
 import { tellPlayer } from "../ui/game-popups";
+import { mountKartaiKeyOverlay, readKartaiKeyLog, type KartaiKeyOverlay } from "../kartai/key-overlay";
 
 export interface ReplaySessionRequest {
   trackId: string;
@@ -45,7 +46,12 @@ export async function startReplaySession(controller: ReadyHomeController, reques
   const durationMs = Math.max(decoded.timeMs, request.recordMs, stampsDuration(source.record));
   const observe = createObserveState([{ name: request.riderName, kartName: request.kartName, record: source.record }],
     request.recordMs, durationMs);
+  // kartai: a replay exported by kartai carries the AI's key presses; show them.
+  const keyLog = readKartaiKeyLog(request.ksv, request.trackId);
+  let keyOverlay: KartaiKeyOverlay | undefined;
   const restore = (): void => {
+    keyOverlay?.dispose();
+    keyOverlay = undefined;
     observe.console?.dispose();
     observe.console = undefined;
     host.setSelection(previous);
@@ -74,6 +80,7 @@ export async function startReplaySession(controller: ReadyHomeController, reques
       onActivate: () => host.getInterfaceAudio()?.playClick(),
     });
     if (host.shell.current === "Ready") { observe.console.dispose(); observe.console = undefined; }
+    else if (keyLog) keyOverlay = mountKartaiKeyOverlay(host.root as HTMLElement, keyLog, () => observe.clock.current);
   } catch (error) {
     tellPlayer(host.hud, tr("回放操作台：{error}", { error: error instanceof Error ? error.message : String(error) }));
   }
