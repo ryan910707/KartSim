@@ -26,7 +26,7 @@ import { vehiclePhysicsParameters } from "../driving/physics-parameters";
 import type { ReadyOptions, ReadySelection } from "../timeattack/ready-flow";
 import type { ReadyHomeController } from "../timeattack/ready-home";
 import {
-  COUNTDOWN_MS, KeyLogPlayer, PLACEHOLDER_COLLISION, RaceStepper,
+  COUNTDOWN_MS, KeyLogPlayer, PLACEHOLDER_COLLISION, RaceStepper, simSpec,
   type KartaiKeyLog, type ReplaySimConfig,
 } from "./replay-core";
 import { mountKartaiKeyOverlay, type KartaiKeyOverlay } from "./key-overlay";
@@ -101,7 +101,7 @@ export class TrueReplay {
     const physics = host.getPhysics();
     const track = host.getTrack();
     const sim = this.sim;
-    const spec = bundledVehicleSpecCatalog().lookup(sim.kartId, sim.speedClass).spec;
+    const spec = simSpec(bundledVehicleSpecCatalog().lookup(sim.kartId, sim.speedClass).spec, sim);
     const tuning = vehiclePhysicsParameters(spec as never, sim.visual as never, sim.engineGrade) as Record<string, unknown>;
     if (!sim.charger) tuning.chargerEnabled = false;
     Object.assign(physics.tuning, tuning);

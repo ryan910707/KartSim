@@ -449,6 +449,36 @@ export interface ReplaySimConfig {
   frameMs: number;
   tickMs: number;
   laps: number;
+  /** Flying pet (飛寵) and the start accelerations it gives this kart (absent = no pet). */
+  flyingPet?: FlyingPetStart;
+}
+
+/** A flying pet's effect on the kart: its folder and the resulting spec start accelerations. */
+export interface FlyingPetStart {
+  folder: string;
+  startForwardAccelItem: number;
+  startForwardAccelSpeed: number;
+}
+
+/**
+ * The release's flying-pet start acceleration (generated/library.js W20 / $x):
+ * base = forwardAccel × the kart's StartForwardAccelFactor (param.xml body) + a
+ * fitted offset, then + the pet's StartForwardAccel value. Pets with only start
+ * values change nothing else; garage tuning deltas are 0 without upgrades.
+ */
+export function flyingPetStartAccel(kartFactor: number, forwardAccel: number, petValue: number): number {
+  const f = Math.fround;
+  const t = Number(f(kartFactor).toPrecision(7)), accel = Number(f(forwardAccel).toPrecision(7));
+  const offsets = new Map([[1.65, -158.679], [1.7, -171.212], [1.8, -191.644], [1.85, -204.276], [1.9, -211.547], [2.1, -240.324]]);
+  const base = t ? f(accel * t + (offsets.get(t) ?? -58.8 * t * t)) : f(forwardAccel);
+  return f(f(base + petValue) + 0);
+}
+
+/** The spec a run uses: the bundled spec with its flying pet's start accelerations. */
+export function simSpec<T extends object>(spec: T, sim: Pick<ReplaySimConfig, "flyingPet">): T {
+  if (!sim.flyingPet) return spec;
+  return { ...spec, startForwardAccelItem: sim.flyingPet.startForwardAccelItem,
+    startForwardAccelSpeed: sim.flyingPet.startForwardAccelSpeed };
 }
 
 export interface KartaiKeyLog {
