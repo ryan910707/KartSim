@@ -40,6 +40,50 @@ export function actionFromState(state: number): KartAction {
     boost: Math.floor(state / 18) % 2 };
 }
 
+/**
+ * Action layout v2 (2026-12-13): every key on its own, so left and right can
+ * be held together (the last one pressed steers), plus the Exceed key, and a
+ * tap: a key already held is released and pressed again within the step's
+ * first frame (link 噴: a second 小噴 cancels the first one's flame at once).
+ *   left, right, drift, boost, exceed: 0 released, 1 held, 2 tap (pressed again if held; else pressed)
+ *   forward: 0 none, 1 held, 2 tap, 3 reverse (brake) held
+ * After a tap the key is held.
+ */
+export interface KeyAction { left: number; right: number; forward: number; drift: number; boost: number; exceed: number }
+export const KEY_ACTION_DIMS = [3, 3, 4, 3, 3, 3] as const;
+export const NEUTRAL_KEYS: KeyAction = { left: 0, right: 0, forward: 0, drift: 0, boost: 0, exceed: 0 };
+export const TAP = 2;
+
+export function isKeyAction(action: KartAction | KeyAction): action is KeyAction {
+  return (action as KeyAction).left !== undefined;
+}
+
+export function keyActionFromArray(values: ArrayLike<number>): KeyAction {
+  return { left: values[0]!, right: values[1]!, forward: values[2]!, drift: values[3]!, boost: values[4]!,
+    exceed: values[5]! };
+}
+
+/** The same keys as a v1 action (no taps, at most one arrow, no Exceed). */
+export function keysOfAction(action: KartAction): KeyAction {
+  return { left: action.steer === 1 ? 1 : 0, right: action.steer === 2 ? 1 : 0,
+    forward: action.throttle === 2 ? 3 : action.throttle, drift: action.drift, boost: action.boost, exceed: 0 };
+}
+
+/** Key-log state number of a v2 action: mixed radix in KEY_ACTION_DIMS order. */
+export function keyActionState(keys: KeyAction): number {
+  return keys.left + 3 * (keys.right + 3 * (keys.forward + 4 * (keys.drift + 3 * (keys.boost + 3 * keys.exceed))));
+}
+
+export function keyActionFromState(state: number): KeyAction {
+  const take = (n: number) => { const v = state % n; state = Math.floor(state / n); return v; };
+  return { left: take(3), right: take(3), forward: take(4), drift: take(3), boost: take(3), exceed: take(3) };
+}
+
+export function hasTap(keys: KeyAction): boolean {
+  return keys.left === TAP || keys.right === TAP || keys.forward === TAP || keys.drift === TAP
+    || keys.boost === TAP || keys.exceed === TAP;
+}
+
 // ---------------------------------------------------------------- race timeline
 
 /**
@@ -53,17 +97,24 @@ export const START_BOOST_WINDOW_MS = 100;
 
 // ---------------------------------------------------------------- input
 
-type Held = Record<"left" | "right" | "forward" | "reverse" | "drift" | "boost", boolean>;
+type KeyName = "left" | "right" | "forward" | "reverse" | "drift" | "boost" | "exceed";
+type Held = Record<KeyName, boolean>;
 
-function heldKeys(action: KartAction): Held {
+function heldKeys(keys: KeyAction): Held {
   return {
-    left: action.steer === 1,
-    right: action.steer === 2,
-    forward: action.throttle === 1,
-    reverse: action.throttle === 2,
-    drift: action.drift === 1,
-    boost: action.boost === 1,
+    left: keys.left !== 0,
+    right: keys.right !== 0,
+    forward: keys.forward === 1 || keys.forward === TAP,
+    reverse: keys.forward === 3,
+    drift: keys.drift !== 0,
+    boost: keys.boost !== 0,
+    exceed: keys.exceed !== 0,
   };
+}
+
+function tappedKeys(keys: KeyAction): Partial<Record<KeyName, boolean>> {
+  return { left: keys.left === TAP, right: keys.right === TAP, forward: keys.forward === TAP,
+    drift: keys.drift === TAP, boost: keys.boost === TAP, exceed: keys.exceed === TAP };
 }
 
 /**
@@ -74,7 +125,10 @@ function heldKeys(action: KartAction): Held {
  */
 export class InputBridge {
   readonly accumulator = new DrivingInputAccumulator();
-  private held: Held = heldKeys(NEUTRAL_ACTION);
+  private held: Held = heldKeys(NEUTRAL_KEYS);
+  /** Keys that went down / up this step (a tap of a held key is in both). */
+  readonly pressedKeys = new Set<KeyName>();
+  readonly releasedKeys = new Set<KeyName>();
   /** Commands the vehicle received this step, for logging and tests. */
   readonly commandLog: string[] = [];
   /**
@@ -100,30 +154,52 @@ export class InputBridge {
   /** Release every key without sending commands (used on reset). */
   clear(): void {
     this.accumulator.cancel();
-    this.held = heldKeys(NEUTRAL_ACTION);
+    this.held = heldKeys(NEUTRAL_KEYS);
   }
 
-  /** Press and release keys so the held set matches `action`. */
-  apply(action: KartAction): void {
+  /** The key held now, as the game sees it. */
+  isHeld(key: KeyName): boolean { return this.held[key]; }
+
+  /** Steering the game applies now: 1 left, 2 right, 0 none (the last arrow pressed wins). */
+  get steer(): number {
+    const raw = (this.accumulator as any).rawSteer as number;
+    return raw > 0 ? 1 : raw < 0 ? 2 : 0;
+  }
+
+  /**
+   * Press and release keys so the held set matches the action (v1 or v2).
+   * Order within the frame: releases, then taps of held keys (up, down), then
+   * presses. Steering goes before drift so pressing both in one step starts a
+   * drift, as a player's chord would; a v1 action never taps.
+   */
+  apply(action: KartAction | KeyAction): void {
     this.commandLog.length = 0;
     this.miniBoosts = 0;
     this.startBoosts = 0;
     this.boostUses = 0;
     this.driftStarts = 0;
-    const next = heldKeys(action);
+    this.pressedKeys.clear();
+    this.releasedKeys.clear();
+    const keys = isKeyAction(action) ? action : keysOfAction(action);
+    const next = heldKeys(keys);
+    const taps = tappedKeys(keys);
     const A = DrivingAction as Record<string, number>;
-    const keyAction: Record<keyof Held, number> = {
+    const keyAction: Record<KeyName, number> = {
       left: A.SteerLeft!, right: A.SteerRight!, forward: A.Forward!,
-      reverse: A.Reverse!, drift: A.Drift!, boost: A.UseItemOrBooster!,
+      reverse: A.Reverse!, drift: A.Drift!, boost: A.UseItemOrBooster!, exceed: A.GaugeState!,
     };
-    // Releases first, then presses. Steering goes before drift so pressing
-    // both in one step starts a drift, as a player's chord would.
-    const order: (keyof Held)[] = ["left", "right", "drift", "forward", "reverse", "boost"];
+    const order: KeyName[] = ["left", "right", "drift", "forward", "reverse", "boost", "exceed"];
     const events: { action: number; down: boolean }[] = [];
     for (const key of order)
-      if (this.held[key] && !next[key]) events.push({ action: keyAction[key], down: false });
+      if (this.held[key] && !next[key]) { events.push({ action: keyAction[key], down: false }); this.releasedKeys.add(key); }
     for (const key of order)
-      if (!this.held[key] && next[key]) events.push({ action: keyAction[key], down: true });
+      if (this.held[key] && next[key] && taps[key]) {
+        events.push({ action: keyAction[key], down: false }, { action: keyAction[key], down: true });
+        this.releasedKeys.add(key);
+        this.pressedKeys.add(key);
+      }
+    for (const key of order)
+      if (!this.held[key] && next[key]) { events.push({ action: keyAction[key], down: true }); this.pressedKeys.add(key); }
     this.held = next;
     if (events.length > 0)
       (this.accumulator as any).dispatch(events, (effect: any) => this.route(effect));
@@ -362,7 +438,7 @@ export class RaceStepper {
    * by the previous frame, so the race finishes at the clock of the frame
    * after the one that crossed the line (crossing frame + frameMs).
    */
-  frame(action: KartAction | undefined, onKeys?: () => void):
+  frame(action: KartAction | KeyAction | undefined, onKeys?: () => void):
     { route: any; schedule: any; gaugeFilled: boolean; slotsWereFull: boolean } {
     const frameMs = this.options.frameMs;
     this.clockMs += frameMs;
@@ -393,7 +469,7 @@ export class RaceStepper {
   }
 
   /** One action step: `framesPerStep` frames, the keys set on the first. */
-  step(action: KartAction, onKeys?: () => void): StepResult {
+  step(action: KartAction | KeyAction, onKeys?: () => void): StepResult {
     const finishedBefore = this.finishClockMs !== undefined;
     let gaugeFills = 0;
     let wastedFill = false;
@@ -484,6 +560,8 @@ export function simSpec<T extends object>(spec: T, sim: Pick<ReplaySimConfig, "f
 export interface KartaiKeyLog {
   /** Ms between steps. */
   dt: number;
+  /** Action layout of the states in `k`: 1 (absent) = KartAction, 2 = KeyAction (then a state with a tap is logged on every step it is used). */
+  av?: number;
   k: number[];
   e: number[];
   sim?: ReplaySimConfig;
@@ -512,17 +590,33 @@ export function parseKeyLog(description: string | undefined): KartaiKeyLog | und
   }
 }
 
-/** Held keys at `timeMs`: the last change at or before it. */
-export function keyStateAt(log: KartaiKeyLog, timeMs: number): number {
+/**
+ * Held keys at `timeMs`: the last change at or before it. With `exactTaps`
+ * (v2 logs) a tap counts only in the step it was logged for: after it, the
+ * same keys stay held without the tap.
+ */
+export function keyStateAt(log: KartaiKeyLog, timeMs: number, exactTaps = false): number {
   let low = 0;
   let high = log.k.length / 2 - 1;
   let state = 0;
+  let at = -Infinity;
   while (low <= high) {
     const mid = (low + high) >> 1;
-    if (log.k[mid * 2]! <= timeMs) { state = log.k[mid * 2 + 1]!; low = mid + 1; }
+    if (log.k[mid * 2]! <= timeMs) { state = log.k[mid * 2 + 1]!; at = log.k[mid * 2]!; low = mid + 1; }
     else high = mid - 1;
   }
+  if (exactTaps && at !== timeMs) {
+    const keys = keyActionFromState(state);
+    if (hasTap(keys)) state = keyActionState(withoutTaps(keys));
+  }
   return state;
+}
+
+/** The held keys a tap leaves behind. */
+export function withoutTaps(keys: KeyAction): KeyAction {
+  const t = (v: number) => v === TAP ? 1 : v;
+  return { left: t(keys.left), right: t(keys.right), forward: t(keys.forward), drift: t(keys.drift),
+    boost: t(keys.boost), exceed: t(keys.exceed) };
 }
 
 /** Records checkpoints while a race runs (one every CHECKPOINT_MS of episode clock). */
@@ -554,8 +648,9 @@ export class KeyLogPlayer {
   constructor(readonly log: KartaiKeyLog, readonly stepper: RaceStepper) {}
 
   /** Keys for the step that ends at `endClockMs` (keys at t were applied in the step ending at t). */
-  actionForStepEnding(endClockMs: number): KartAction {
-    return actionFromState(keyStateAt(this.log, endClockMs));
+  actionForStepEnding(endClockMs: number): KartAction | KeyAction {
+    const state = keyStateAt(this.log, endClockMs, this.log.av === 2);
+    return this.log.av === 2 ? keyActionFromState(state) : actionFromState(state);
   }
 
   /** One physics frame of the recorded race; checks a checkpoint when one falls on this frame. */

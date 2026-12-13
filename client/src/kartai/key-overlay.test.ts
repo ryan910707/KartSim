@@ -19,3 +19,16 @@ test("kartai key log: ordinary replays have no overlay", () => {
   assert.equal(parseKartaiKeyLog("一般的錄像說明"), undefined);
   assert.equal(parseKartaiKeyLog("KARTAI_KEYS/1 {broken"), undefined);
 });
+
+test("kartai key log v2: each key on its own, taps flash only on their step", async () => {
+  const { keyActionState } = await import("./replay-core");
+  const { kartaiKeysAt } = await import("./key-overlay");
+  const both = keyActionState({ left: 1, right: 2, forward: 1, drift: 1, boost: 0, exceed: 0 });
+  const held = keyActionState({ left: 1, right: 1, forward: 1, drift: 1, boost: 0, exceed: 0 });
+  const log = parseKartaiKeyLog(`KARTAI_KEYS/2 {"dt":32,"av":2,"k":[7008,${both},7040,${held}],"e":[]}`);
+  assert.ok(log);
+  assert.deepEqual(kartaiKeysAt(log, 7008), { left: 1, right: 2, forward: 1, drift: 1, boost: 0, exceed: 0 });
+  assert.equal(kartaiKeysAt(log, 6990).right, 2, "a tap shows during its step (t − dt, t]");
+  assert.equal(kartaiKeysAt(log, 7020).right, 1, "after its step the key is just held");
+  assert.deepEqual(kartaiKeysAt(log, 7040), { left: 1, right: 1, forward: 1, drift: 1, boost: 0, exceed: 0 });
+});
